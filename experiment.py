@@ -151,3 +151,49 @@ for step in range(1, N_STEPS + 1):
               f"l1={l1.item():.4f}  L0={l0.item():.1f}  [{elapsed:.0f}s]")
 
 print(f"  Training complete in {time.time()-t1:.1f}s")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STAGE 4 — Analyse Features
+# ─────────────────────────────────────────────────────────────────────────────
+print("\n[4/4] Analysing features...")
+
+sae.eval()
+with torch.no_grad():
+    chunk = 4096
+    all_h = []
+    for i in range(0, n_tokens, chunk):
+        x_chunk = all_acts_dev[i:i+chunk]
+        h_chunk = sae.encode(x_chunk)
+        all_h.append(h_chunk.cpu())
+    all_h = torch.cat(all_h, dim=0)           # (163840, 2048)  on CPU
+
+# Activation frequency: fraction of tokens where each feature fires
+freq = (all_h > 0).float().mean(dim=0)        # (2048,)
+dead = (freq == 0).sum().item()
+print(f"  Dead features (never fire): {dead} / {d_hidden}  ({100*dead/d_hidden:.1f}%)")
+print(f"  Median activation frequency: {freq.median().item()*100:.2f}%")
+print(f"  Max activation frequency:    {freq.max().item()*100:.2f}%")
+
+# For each feature: which characters activate it most on average
+feature_top_chars = []
+for f in range(d_hidden):
+    acts_f = all_h[:, f]
+    mask   = acts_f > 0.0
+    if mask.sum() == 0:
+        feature_top_chars.append([]); continue
+    char_sums = defaultdict(float)
+    char_cnts = defaultdict(int)
+    for tok_id, act_val in zip(all_tokens[mask].tolist(), acts_f[mask].tolist()):
+        c = itos[tok_id]
+        char_sums[c] += act_val
+        char_cnts[c] += 1
+    avg = {c: char_sums[c] / char_cnts[c] for c in char_sums}
+    feature_top_chars.append(sorted(avg.items(), key=lambda x: -x[1])[:6])
+
+# Top 12 most specialised features (alive + highest top-char mean)
+feature_scores = [(f, tops[0][1]) for f, tops in enumerate(feature_top_chars) if tops]
+feature_scores.sort(key=lambda x: -x[1])
+top12_features = [fs[0] for fs in feature_scores[:12]]
+print(f"  Top feature (#{top12_features[0]}): "
+      f"fires on '{feature_top_chars[top12_features[0]][0][0]}'  "
+      f"mean_act={feature_top_chars[top12_features[0]][0][1]:.3f}")
