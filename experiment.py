@@ -77,4 +77,33 @@ def get_batch():
     ix = torch.randint(len(data_tensor) - SEQ_LEN, (COLLECT_BATCH,))
     return torch.stack([data_tensor[i:i + SEQ_LEN] for i in ix]).to(DEVICE)
 
-# ─── remainder of pipeline added in subsequent commits ───────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# STAGE 2 — Collect MLP Activations via Forward Hook
+# ─────────────────────────────────────────────────────────────────────────────
+print(f"\n[2/4] Collecting activations ({N_COLLECT_BATCHES} batches)...")
+
+act_buffer  = []   # list of (batch*seq, d_ff) CPU tensors
+tok_buffer  = []   # list of (batch*seq,) token ids
+
+def _hook(module, inp, out):
+    # out: (batch, seq, d_ff) — GELU output on MPS
+    act_buffer.append(out.detach().reshape(-1, cfg.d_ff).cpu())
+
+hook_handle = model.blocks[HOOK_LAYER].ffn.net[1].register_forward_hook(_hook)
+
+t0 = time.time()
+with torch.no_grad():
+    for i in range(N_COLLECT_BATCHES):
+        batch = get_batch()                          # (64, 128)
+        tok_buffer.append(batch.reshape(-1).cpu())   # store token ids
+        model(batch)                                 # triggers hook
+        if (i + 1) % 5 == 0:
+            print(f"  batch {i+1}/{N_COLLECT_BATCHES}")
+
+hook_handle.remove()
+
+all_acts   = torch.cat(act_buffer,  dim=0)   # (163840, 512)  on CPU
+all_tokens = torch.cat(tok_buffer,  dim=0)   # (163840,)      on CPU
+n_tokens   = all_acts.shape[0]
+print(f"  Collected {n_tokens:,} activation vectors in {time.time()-t0:.1f}s")
+print(f"  Tensor size: {all_acts.numel()*4/1e6:.0f} MB")
