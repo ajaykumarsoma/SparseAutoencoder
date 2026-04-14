@@ -107,3 +107,47 @@ all_tokens = torch.cat(tok_buffer,  dim=0)   # (163840,)      on CPU
 n_tokens   = all_acts.shape[0]
 print(f"  Collected {n_tokens:,} activation vectors in {time.time()-t0:.1f}s")
 print(f"  Tensor size: {all_acts.numel()*4/1e6:.0f} MB")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STAGE 3 — Train Sparse Autoencoder
+# ─────────────────────────────────────────────────────────────────────────────
+from sae_model import SparseAutoencoder
+
+d_in     = cfg.d_ff                   # 512
+d_hidden = d_in * SAE_EXPANSION       # 2048
+
+print(f"\n[3/4] Training SAE  ({d_in} → {d_hidden} → {d_in})  on {DEVICE}...")
+print(f"  L1_COEFF={L1_COEFF}  LR={LR}  steps={N_STEPS}  batch={SAE_BATCH}")
+
+sae = SparseAutoencoder(d_in, d_hidden, L1_COEFF).to(DEVICE)
+opt = torch.optim.Adam(sae.parameters(), lr=LR)
+
+# Move collected dataset to MPS for fast mini-batch sampling
+all_acts_dev = all_acts.to(DEVICE)
+
+history = {"loss": [], "mse": [], "l1": [], "l0": []}
+t1 = time.time()
+
+for step in range(1, N_STEPS + 1):
+    idx   = torch.randint(n_tokens, (SAE_BATCH,), device=DEVICE)
+    x     = all_acts_dev[idx]                       # (1024, 512)
+
+    opt.zero_grad()
+    loss, mse, l1, h, _ = sae(x)
+    loss.backward()
+    opt.step()
+    sae.normalize_decoder()                          # keep decoder unit-norm
+
+    l0 = (h.detach() > 0).float().sum(dim=-1).mean()
+    history["loss"].append(loss.item())
+    history["mse"].append(mse.item())
+    history["l1"].append(l1.item())
+    history["l0"].append(l0.item())
+
+    if step % LOG_EVERY == 0:
+        elapsed = time.time() - t1
+        print(f"  step {step:4d}/{N_STEPS} | "
+              f"loss={loss.item():.4f}  mse={mse.item():.4f}  "
+              f"l1={l1.item():.4f}  L0={l0.item():.1f}  [{elapsed:.0f}s]")
+
+print(f"  Training complete in {time.time()-t1:.1f}s")
